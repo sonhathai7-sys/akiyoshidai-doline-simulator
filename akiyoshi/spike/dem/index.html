@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Akiyoshi DEM accretion sandbox (feasibility spike)</title>
+<meta name="claude:search" content="A 2D cross-section physics sandbox of an oceanic plate carrying a seamount with a reef limestone cap into a trench, building an accretionary wedge from thousands of bonded particles. Adjust plate speed, sediment supply and fault friction and watch thrust faults form and the limestone shear off. A prototype for explaining how the Akiyoshi limestone was accreted.">
+<style>
+html,body{margin:0;height:100%;background:#1c2830;color:#e8eef2;font:13px -apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+#wrap{display:flex;flex-direction:column;height:100%}
+#stage{position:relative;flex:1;min-height:0}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:absolute;left:8px;top:6px;font:11px ui-monospace,Menlo,monospace;color:#102028;background:rgba(255,255,255,.72);padding:4px 7px;border-radius:5px;white-space:pre;pointer-events:none}
+#ui{display:flex;flex-wrap:wrap;gap:6px 14px;padding:7px 10px;align-items:center;background:#24323c}
+#ui label{display:flex;align-items:center;gap:5px}
+#ui input[type=range]{width:110px}
+#ui output{min-width:34px;font-variant-numeric:tabular-nums;color:#cfe}
+button{font:inherit;padding:7px 11px;border-radius:7px;border:0;background:#3d5a6b;color:#fff}
+button.hl{background:#5b8fb0}
+#msg{color:#ffd27a}
+</style></head>
+<body><div id="wrap">
+<div id="stage"><canvas id="cv"></canvas><div id="hud">loading…</div></div>
+<div id="ui">
+  <button id="bPlay">Play</button>
+  <button id="bReset">Reset</button>
+  <button id="bPreset" class="hl">Akiyoshi preset</button>
+  <label>plate speed <input id="sSpeed" type="range" min="0.25" max="2" step="0.05" value="1"><output id="oSpeed"></output></label>
+  <label>sediment supply <input id="sSed" type="range" min="4" max="20" step="1" value="12"><output id="oSed"></output></label>
+  <label>décollement μ <input id="sDec" type="range" min="0.02" max="0.6" step="0.01" value="0.15"><output id="oDec"></output></label>
+  <label>LS–basalt bond <input id="sLB" type="range" min="0" max="100" step="1" value="50"><output id="oLB"></output></label>
+  <label><input id="cSm" type="checkbox" checked> seamount</label>
+  <label><input id="cSplay" type="checkbox"> guided splay @450</label>
+  <label>seed <input id="nSeed" type="number" value="1" style="width:48px"></label>
+  <span id="msg"></span>
+</div></div>
+
+<!-- ===================== PHYSICS (runs in a Web Worker, or on the main thread with ?sync=1, or in Node for sweeps) ===================== -->
+<script id="physics-src" type="text/plain">
+"use strict";
+var MAT_PLATE=0, MAT_CHERT=1, MAT_TRENCH=2, MAT_WEDGE=3, MAT_BASALT=4, MAT_LSB=5, MAT_LST=6, MAT_DEC=7;
+var SIM_DEFAULTS = {
+  r0:1.0,          // mean particle radius scale (resolution). Geometry is in fixed units, so smaller r0 = more particles
+  kn:1500,         // normal contact stiffness (2D, force/length)
+  zeta:0.35,       // damping ratio of contact dashpots
+  g:1.0,           // gravity
+  gDamp:0.02,      // weak global viscous damping (1/time)
+  dtFactor:0.22,   // dt = dtFactor*sqrt(m_min/kn)
+  plateSpeed:1.0,  // conveyor speed (units/time)
+  muInt:0.5,       // inter-particle friction (rock & sediment)
+  muDec:0.15,      // friction of the weak decollement layer
+  muPlate:0.4,     // friction of the plate surface
+  muWall:0.8,      // friction on the rigid backstop (rough overriding plate)
+  sed:12,          // trench-fill thickness (sediment supply)
+  bondSed:25, bondChert:60, bondBas:400, bondLs:300, bondLB:30,   // bond strengths (stress-like; force = value*mean radius)
+  shearRatio:1.0,  // bond shear strength / tensile strength
+  seamount:1, dip:10, gap:5, skin:0.4,
+  bsLoad:5000,     // weight of the rigid backstop lid (it can be lifted by a subducting seamount)
+  lsWeak:0,        // optional guidance: extra weak (unbonded, low-mu) row at limestone base (0=off)
+  smX:0,           // seamount position offset (units) from default
+  faultWindow:10,  // particles whose bonds broke within this much plate travel are drawn dark (active faults)
+  smKinematic:0,   // 1 = basalt seamount rides rigidly with the plate (always subducts); 0 = bonded, deformable basalt
+  piston:1,        // vertical wall moving with the plate at the tail of the incoming sheet (stands in for an infinitely long plate)
+  // ---- guided-physics options (all off by default) ----
+  splayAt:0,       // >0: at this plate travel, pre-weaken a landward-dipping splay (out-of-sequence thrust) zone passing just beneath the limestone
+  splayDip:30, splayBelow:4, splayWidth:1.6, splayMu:0.08
+};
+
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+
+function createSim(){
+  var P=null, G=null, rng=null;
+  var N=0, nPlate=0, nKin=0, hb=null;
+  var x,y,vx,vy,fx,fy,r,m,im,mat,alive,col,brk,lastBrk,x0,y0,xr,yr,wUt;
+  var muM=new Float64Array(8),muP=null,splayDone=false,splayLine=null;
+  var nbStart,nbJ,nbUt,onbStart,onbJ,onbUt;
+  var nB=0,bI,bJ,bD0,bUs,bT,bS,bAlive,bType;
+  var cellHead,cellNext,gx0,gy0,gcs,gnx,gny;
+  var lutX0=0,lutDx=0.1,lutN=0,lutY,lutD;
+  var dt=0.005,t=0,travel=0,nSteps=0,brokenBonds=0,brokenLB=0,nLB=0,rebuilds=0,needRebuild=true,plateDisp=0;
+  var pT,pB,pD0,nPairs=0;
+  var spsWinT=0,spsWinN=0,sps=0;
+  var tmpJ=new Int32Array(256);
+  var nrm=new Float64Array(2);
+  var lsTotal=0,basTotal=0,mAvg=1;
+  var history=[];
+  var bsY=0,bsV=0,bsFy=0,bsM=1,lsIdx=null,lsYmin=null;
+
+  function yPx(xx){var z=(G.XT-xx)/G.LB;return -G.TAN*G.LB*(z>30?z:Math.log1p(Math.exp(z)));}
+  function dyPx(xx){var z=(G.XT-xx)/G.LB;return G.TAN/(1+Math.exp(-z));}
+  function yP(xx){var f=(xx-lutX0)/lutDx;if(f<0)f=0;var k=f|0;if(k>=lutN-1)return lutY[lutN-1];var a=f-k;return lutY[k]*(1-a)+lutY[k+1]*a;}
+  function dyP(xx){var f=(xx-lutX0)/lutDx;if(f<0)f=0;var k=f|0;if(k>=lutN-1)return lutD[lutN-1];return lutD[k];}
+
+  function buildGeometry(){
+    var th=P.dip*Math.PI/180;
+    G={XT:160,LB:10,TAN:Math.tan(th),XB:70,YTOP:40,faceAng:60,gap:P.gap,xL:-25,XW:170,xEnd:820,xPlateEnd:900,
+       xs:170+90+45+P.smX,a:45,c:15,Hs:18,Hc:8,xKill:0,yKill:-70};
+    G.yToe=yPx(G.XB)+G.gap;
+    G.XF=G.XB-(G.YTOP-G.yToe)/Math.tan(G.faceAng*Math.PI/180);
+    G.poly=[[G.XB,G.yToe],[G.XF,G.YTOP],[G.xL-30,G.YTOP],[G.xL-30,yPx(G.xL-30)+G.gap]];
+    // edges with outward normals (polygon is CCW)
+    G.edges=[];
+    for(var k=0;k<G.poly.length;k++){var A=G.poly[k],B=G.poly[(k+1)%G.poly.length];var ex=B[0]-A[0],ey=B[1]-A[1],L=Math.hypot(ex,ey);
+      G.edges.push({ax:A[0],ay:A[1],ay0:A[1],ex:ex/L,ey:ey/L,len:L,nx:ey/L,ny:-ex/L});}
+    lutX0=G.xL-60;lutDx=0.1;lutN=Math.ceil((G.xPlateEnd+40-lutX0)/lutDx)+2;
+    lutY=new Float64Array(lutN);lutD=new Float64Array(lutN);
+    for(var i=0;i<lutN;i++){var xx=lutX0+i*lutDx;lutY[i]=yPx(xx);lutD[i]=dyPx(xx);}
+  }
+  function hIn(xx){var tp=Math.min(1,Math.max(0,(G.xEnd-xx)/40));return (2*P.r0+P.sed*(0.8+0.4*Math.exp(-(xx-G.XW)/80)))*tp;}
+  function wedgeSurf(xx){var x1=G.XF,y1=G.YTOP-3,x2=G.XW,y2=yPx(G.XW)+hIn(G.XW);return y1+(y2-y1)*(xx-x1)/(x2-x1);}
+  function polyDist(px,py,out){
+    var inside=true,best=1e18,bcx=0,bcy=0,maxSd=-1e18,mnx=0,mny=0,E=G.edges;
+    for(var k=0;k<E.length;k++){var e=E[k];var qx=px-e.ax,qy=py-e.ay;var sd=qx*e.nx+qy*e.ny;
+      if(sd>0)inside=false; if(sd>maxSd){maxSd=sd;mnx=e.nx;mny=e.ny;}
+      var tt=qx*e.ex+qy*e.ey; tt=tt<0?0:(tt>e.len?e.len:tt);
+      var cx=qx-tt*e.ex,cy=qy-tt*e.ey,d2=cx*cx+cy*cy; if(d2<best){best=d2;bcx=cx;bcy=cy;}}
+    if(inside){out[0]=mnx;out[1]=mny;return maxSd;}
+    var d=Math.sqrt(best)||1e-9;out[0]=bcx/d;out[1]=bcy/d;return d;
+  }
+  // material classification of a lattice site (initial configuration)
+  function classify(px,py,rr,res){
+    var r0=P.r0,yp=yPx(px),h=py-yp;
+    if(h<rr+0.05*r0)return -1;
+    if(polyDist(px,py,nrm)<rr+0.05*r0)return -1;
+    if(px<G.XW){ if(py>G.YTOP-0.5)return -1; if(py>wedgeSurf(px))return -1; if(px>G.XB+5&&h<1.9*r0)return MAT_DEC; res[1]=((h/5)|0)&1; return MAT_WEDGE; }
+    if(px>G.xEnd)return -1;
+    if(P.seamount){
+      var dx=Math.abs(px-G.xs);
+      if(h<=G.Hs && dx<=G.a-(G.a-G.c)*h/G.Hs) return MAT_BASALT;
+      if(h>G.Hs && h<=G.Hs+G.Hc && dx<=G.c-0.3*(h-G.Hs)){
+        if(P.lsWeak && h<=G.Hs+1.9*r0) return MAT_DEC;   // guidance option: weak row at limestone base
+        return (h>G.Hs+G.Hc*0.5)?MAT_LST:MAT_LSB;
+      }
+    }
+    if(h<1.9*r0)return MAT_CHERT;
+    if(h<3.5*r0)return MAT_DEC;
+    if(h<hIn(px)){res[1]=((h/4)|0)&1;return MAT_TRENCH;}
+    return -1;
+  }
+  function colorOf(mt,band){
+    switch(mt){case MAT_PLATE:return 0;case MAT_CHERT:return 1;case MAT_TRENCH:return 2+band;case MAT_WEDGE:return 4+band;
+      case MAT_BASALT:return 6;case MAT_LSB:return 7;case MAT_LST:return 8;case MAT_DEC:return 9;}return 2;
+  }
+  function bondKind(a,b){
+    if(a>b){var tt=a;a=b;b=tt;}
+    if(a===MAT_PLATE)return b===MAT_BASALT?6:0;
+    if(a===MAT_DEC||b===MAT_DEC)return 0;
+    var lsA=(a===MAT_LSB||a===MAT_LST),lsB=(b===MAT_LSB||b===MAT_LST);
+    if(lsA&&lsB)return 4;
+    if(a===MAT_BASALT&&lsB)return 5;
+    if(a===MAT_BASALT&&b===MAT_BASALT)return 3;
+    if(a===MAT_CHERT&&b===MAT_CHERT)return 2;
+    return 1;
+  }
+  function bondStrength(kind){switch(kind){case 1:return P.bondSed;case 2:return P.bondChert;case 3:return P.bondBas;case 4:return P.bondLs;case 5:return P.bondLB;case 6:return 1e12;}return 0;}
+  function setMu(){muM[MAT_PLATE]=P.muPlate;muM[MAT_CHERT]=P.muInt;muM[MAT_TRENCH]=P.muInt;muM[MAT_WEDGE]=P.muInt;muM[MAT_BASALT]=P.muInt;muM[MAT_LSB]=P.muInt;muM[MAT_LST]=P.muInt;muM[MAT_DEC]=P.muDec;
+    if(muP)for(var q=0;q<N;q++)muP[q]=muWeak&&muWeak[q]?P.splayMu:muM[mat[q]];}
+  var muWeak=null;
+
+  function alloc(n){
+    N=n;x=new Float64Array(n);y=new Float64Array(n);vx=new Float64Array(n);vy=new Float64Array(n);fx=new Float64Array(n);fy=new Float64Array(n);
+    r=new Float64Array(n);m=new Float64Array(n);im=new Float64Array(n);mat=new Uint8Array(n);alive=new Uint8Array(n);col=new Uint8Array(n);brk=new Uint8Array(n);lastBrk=new Float32Array(n);muP=new Float64Array(n);
+    x0=new Float64Array(n);y0=new Float64Array(n);xr=new Float64Array(n);yr=new Float64Array(n);wUt=new Float64Array(n);
+    nbStart=new Int32Array(n+1);onbStart=new Int32Array(n+1);nbJ=new Int32Array(n*6);nbUt=new Float64Array(n*6);onbJ=new Int32Array(n*6);onbUt=new Float64Array(n*6);
+    cellNext=new Int32Array(n);
+  }
+  function growNb(need){var L=Math.max(need,(nbJ.length*1.5)|0);var a=new Int32Array(L);a.set(nbJ);nbJ=a;var b=new Float64Array(L);b.set(nbUt);nbUt=b;}
+
+  function rebuild(){
+    rebuilds++;
+    cellHead.fill(-1);
+    for(var i=0;i<N;i++){if(!alive[i])continue;var cx=((x[i]-gx0)/gcs)|0,cy=((y[i]-gy0)/gcs)|0;
+      if(cx<0)cx=0;else if(cx>=gnx)cx=gnx-1;if(cy<0)cy=0;else if(cy>=gny)cy=gny-1;var c=cy*gnx+cx;cellNext[i]=cellHead[c];cellHead[c]=i;}
+    var tS=onbStart;onbStart=nbStart;nbStart=tS;var tJ=onbJ;onbJ=nbJ;nbJ=tJ;var tU=onbUt;onbUt=nbUt;nbUt=tU;
+    var cnt=0,skin=P.skin*P.r0;
+    for(i=0;i<N;i++){
+      nbStart[i]=cnt;
+      if(!alive[i])continue;
+      var xi=x[i],yi=y[i],ri=r[i],ki=(i<nKin);
+      cx=((xi-gx0)/gcs)|0;cy=((yi-gy0)/gcs)|0;if(cx<0)cx=0;else if(cx>=gnx)cx=gnx-1;if(cy<0)cy=0;else if(cy>=gny)cy=gny-1;
+      var nt=0;
+      for(var oy=-1;oy<=1;oy++){var yy=cy+oy;if(yy<0||yy>=gny)continue;
+        for(var ox=-1;ox<=1;ox++){var xx=cx+ox;if(xx<0||xx>=gnx)continue;
+          var j=cellHead[yy*gnx+xx];
+          while(j!==-1){
+            if(j>i&&!(ki&&j<nKin)){var dx=x[j]-xi,dy=y[j]-yi,cut=ri+r[j]+skin;if(dx*dx+dy*dy<cut*cut&&nt<256)tmpJ[nt++]=j;}
+            j=cellNext[j];
+          }}}
+      for(var a=1;a<nt;a++){var v=tmpJ[a],b=a-1;while(b>=0&&tmpJ[b]>v){tmpJ[b+1]=tmpJ[b];b--;}tmpJ[b+1]=v;}
+      if(cnt+nt>nbJ.length)growNb(cnt+nt+N);
+      var o=onbStart[i],oe=onbStart[i+1];
+      for(a=0;a<nt;a++){var jj=tmpJ[a];while(o<oe&&onbJ[o]<jj)o++;nbJ[cnt]=jj;nbUt[cnt]=(o<oe&&onbJ[o]===jj)?onbUt[o]:0;cnt++;}
+    }
+    nbStart[N]=cnt;
+    if(onbJ.length<nbJ.length){onbJ=new Int32Array(nbJ.length);onbUt=new Float64Array(nbJ.length);}
+    for(i=0;i<N;i++){xr[i]=x[i];yr[i]=y[i];}
+    plateDisp=0;needRebuild=false;
+  }
+
+  function kill(i){alive[i]=0;x[i]=-1e5;y[i]=-1e5;vx[i]=0;vy[i]=0;needRebuild=true;}
+
+  function stepOnce(plateOn,gd){
+    var dtl=dt,v=plateOn?P.plateSpeed:0,i,k;
+    if(needRebuild)rebuild();
+    // kinematic plate
+    if(v!==0){
+      for(i=0;i<nPlate;i++){var px=x[i]-v*dtl;if(px<G.xRecycle){px+=G.plateLen;needRebuild=true;}
+        x[i]=px;y[i]=yP(px)-r[i];vx[i]=-v;vy[i]=-v*dyP(px);}
+      for(i=nPlate;i<nKin;i++){if(!alive[i])continue;px=x[i]-v*dtl;if(px<G.xKill){kill(i);continue;}x[i]=px;y[i]=yP(px)+hb[i];vx[i]=-v;vy[i]=-v*dyP(px);}
+      plateDisp+=v*dtl*1.02;travel+=v*dtl;
+    }
+    var g=P.g;
+    for(i=nKin;i<N;i++){fx[i]=0;fy[i]=-m[i]*g;}
+    var kn=P.kn,kt=kn*0.5,cn=2*P.zeta*Math.sqrt(mAvg*kn),ct=cn*0.5;
+    // ---- contacts
+    for(i=0;i<N;i++){
+      var s0=nbStart[i],s1=nbStart[i+1];if(s0===s1)continue;
+      var xi=x[i],yi=y[i],ri=r[i],vxi=vx[i],vyi=vy[i],mui=muP[i],fxi=0,fyi=0;
+      for(k=s0;k<s1;k++){
+        var j=nbJ[k];var dx=x[j]-xi,dy=y[j]-yi,rs=ri+r[j],d2=dx*dx+dy*dy;
+        if(d2>=rs*rs){nbUt[k]=0;continue;}
+        var d=Math.sqrt(d2)+1e-12,inv=1/d,nx=dx*inv,ny=dy*inv;
+        var dvx=vx[j]-vxi,dvy=vy[j]-vyi,vn=dvx*nx+dvy*ny,vt=-dvx*ny+dvy*nx;
+        var Fn=kn*(rs-d)-cn*vn;if(Fn<0)Fn=0;
+        var ut=nbUt[k]+vt*dtl,Ft=-kt*ut-ct*vt,muj=muP[j],mu=mui<muj?mui:muj,lim=mu*Fn;
+        if(Ft>lim){Ft=lim;ut=-lim/kt;}else if(Ft<-lim){Ft=-lim;ut=lim/kt;}
+        nbUt[k]=ut;
+        var Fx=Fn*nx-Ft*ny,Fy=Fn*ny+Ft*nx;
+        fx[j]+=Fx;fy[j]+=Fy;fxi-=Fx;fyi-=Fy;
+      }
+      fx[i]+=fxi;fy[i]+=fyi;
+    }
+    // ---- cohesive bonds (tension + shear springs; compression handled by contacts)
+    var kb=kn,ks=kn*0.5,lim3=3*P.r0;
+    for(var bb=0;bb<nB;bb++){
+      if(!bAlive[bb])continue;
+      i=bI[bb];j=bJ[bb];
+      if(!alive[i]||!alive[j]){bAlive[bb]=0;continue;}
+      dx=x[j]-x[i];dy=y[j]-y[i];d=Math.sqrt(dx*dx+dy*dy)+1e-12;
+      var st=d-bD0[bb];
+      if(st>lim3&&(bType[bb]!==6||st>50)){bAlive[bb]=0;continue;}
+      inv=1/d;nx=dx*inv;ny=dy*inv;dvx=vx[j]-vx[i];dvy=vy[j]-vy[i];vn=dvx*nx+dvy*ny;vt=-dvx*ny+dvy*nx;
+      var us=bUs[bb]+vt*dtl,Fs=-ks*us,Fb=0;
+      if(st>0)Fb=-kb*st;
+      if(-Fb>bT[bb]||Fs>bS[bb]||-Fs>bS[bb]){bAlive[bb]=0;brokenBonds++;if(brk[i]<255)brk[i]++;if(brk[j]<255)brk[j]++;lastBrk[i]=travel;lastBrk[j]=travel;if(bType[bb]===5)brokenLB++;continue;}
+      bUs[bb]=us;
+      if(st>0)Fb-=cn*vn;
+      var Fst=Fs-ct*vt;
+      Fx=Fb*nx-Fst*ny;Fy=Fb*ny+Fst*nx;
+      fx[j]+=Fx;fy[j]+=Fy;fx[i]-=Fx;fy[i]-=Fy;
+    }
+    // ---- rigid backstop
+    var muW=P.muWall,xb=G.XB+0.5,yb=G.YTOP+bsY+0.5;bsFy=0;
+    for(k=0;k<G.edges.length;k++)G.edges[k].ay=G.edges[k].ay0+bsY;
+    for(i=nPlate;i<N;i++){
+      if(!alive[i])continue;ri=r[i];
+      if(x[i]-ri>xb||y[i]-ri>yb){wUt[i]=0;continue;}
+      var sd=polyDist(x[i],y[i],nrm);
+      if(sd>=ri){wUt[i]=0;continue;}
+      nx=nrm[0];ny=nrm[1];var rvy=vy[i]-bsV;vn=vx[i]*nx+rvy*ny;vt=-vx[i]*ny+rvy*nx;
+      Fn=kn*(ri-sd)-cn*vn;if(Fn<0)Fn=0;
+      ut=wUt[i]+vt*dtl;Ft=-kt*ut-ct*vt;lim=muW*Fn;
+      if(Ft>lim){Ft=lim;ut=-lim/kt;}else if(Ft<-lim){Ft=-lim;ut=lim/kt;}
+      wUt[i]=ut;var wfy=Fn*ny+Ft*nx;fx[i]+=Fn*nx-Ft*ny;fy[i]+=wfy;bsFy-=wfy;
+    }
+    // piston at the tail of the incoming sediment sheet
+    var xpist=G.xEnd+1.5*P.r0-travel;
+    if(P.piston&&xpist>G.XT+40){for(i=nKin;i<N;i++){var ovp=x[i]+r[i]-xpist;if(ovp>0&&alive[i]){var vnp=vx[i]+P.plateSpeed;var Fp=kn*ovp+(vnp>0?cn*vnp:0);fx[i]-=Fp;}}}
+    // backstop lid: 1 vertical degree of freedom, rests on a stop at the minimum channel gap
+    if(plateOn){var bacc=(bsFy-P.bsLoad)/bsM;bsV=(bsV+bacc*dtl)*(1-3.0*dtl);bsY+=bsV*dtl;if(bsY<0){bsY=0;if(bsV<0)bsV=0;}}
+    // ---- integrate (semi-implicit Euler, no rotation)
+    var maxd2=0,vmax=30,vmax2=vmax*vmax,damp=1-gd*dtl,xK=G.xKill,yK=G.yKill;
+    for(i=nKin;i<N;i++){
+      if(!alive[i])continue;
+      var a_x=fx[i]*im[i],a_y=fy[i]*im[i];
+      var nvx=(vx[i]+a_x*dtl)*damp,nvy=(vy[i]+a_y*dtl)*damp;
+      var sp2=nvx*nvx+nvy*nvy;if(sp2>vmax2){var sc=vmax/Math.sqrt(sp2);nvx*=sc;nvy*=sc;}
+      vx[i]=nvx;vy[i]=nvy;var nxp=x[i]+nvx*dtl,nyp=y[i]+nvy*dtl;x[i]=nxp;y[i]=nyp;
+      if(nxp<xK||nyp<yK){kill(i);continue;}
+      var ddx=nxp-xr[i],ddy=nyp-yr[i],dd=ddx*ddx+ddy*ddy;if(dd>maxd2)maxd2=dd;
+    }
+    var hs=0.5*P.skin*P.r0;
+    if(maxd2>hs*hs||plateDisp>hs)needRebuild=true;
+    if(lsIdx)for(k=0;k<lsIdx.length;k++){i=lsIdx[k];if(alive[i]&&y[i]<lsYmin[k])lsYmin[k]=y[i];}
+    t+=dtl;
+  }
+
+  function reset(params,seed){
+    P=Object.assign({},SIM_DEFAULTS,params||{});
+    rng=mulberry32((seed|0)||1);
+    buildGeometry();setMu();
+    var r0=P.r0,i;
+    // plate (kinematic conveyor), single row of overlapping particles
+    var rp=0.9*r0,spc=1.35*r0,plate=[];
+    for(var px=G.xL-8;px<G.xPlateEnd;px+=spc)plate.push(px);
+    G.plateLen=plate.length*spc;G.xRecycle=G.xL-8;
+    // fill: jittered hex lattice, polydisperse radii 0.75..1.0 r0, classified into rock bodies
+    var s=1.85*r0,dyr=s*Math.sqrt(3)/2,fill=[],res=[0,0];
+    var ymin=yPx(G.xL)-1,ymax=G.YTOP+2,row=0;
+    for(var yy=ymin;yy<ymax;yy+=dyr,row++){
+      for(var xx=G.xL+((row&1)?s/2:0);xx<G.xEnd;xx+=s){if(xx<G.xKill+1.5*r0)continue;
+        var jx=xx+(rng()-0.5)*0.5*r0,jy=yy+(rng()-0.5)*0.5*r0,rr=r0*(0.62+0.38*rng());
+        res[1]=0;var mt=classify(jx,jy,rr,res);
+        if(mt>=0)fill.push(jx,jy,rr,mt,res[1]);
+      }
+    }
+    if(P.smKinematic){var fb=[],fo=[];for(var q0=0;q0<fill.length;q0+=5){var dst=(fill[q0+3]===MAT_BASALT)?fb:fo;for(var q1=0;q1<5;q1++)dst.push(fill[q0+q1]);}fill=fb.concat(fo);}
+    nPlate=plate.length;alloc(nPlate+fill.length/5);hb=new Float64Array(N);
+    for(i=0;i<nPlate;i++){r[i]=rp;x[i]=plate[i];y[i]=yPx(plate[i])-rp;mat[i]=MAT_PLATE;alive[i]=1;col[i]=0;m[i]=Math.PI*rp*rp;im[i]=0;}
+    var msum=0;
+    for(i=nPlate;i<N;i++){var q=(i-nPlate)*5;x[i]=fill[q];y[i]=fill[q+1];r[i]=fill[q+2];mat[i]=fill[q+3];col[i]=colorOf(fill[q+3],fill[q+4]);alive[i]=1;
+      m[i]=Math.PI*r[i]*r[i];im[i]=1/m[i];msum+=m[i];}
+    mAvg=msum/Math.max(1,N-nPlate);
+    muWeak=new Uint8Array(N);splayDone=false;splayLine=null;setMu();
+    nKin=nPlate;if(P.smKinematic){while(nKin<N&&mat[nKin]===MAT_BASALT){im[nKin]=0;nKin++;}}
+    var mmin=Math.PI*(0.62*r0)*(0.62*r0);dt=P.dtFactor*Math.sqrt(mmin/P.kn);
+    // grid
+    gcs=2*r0+P.skin*r0+0.01;gx0=G.xL-70;gy0=G.yKill-10;gnx=Math.ceil((G.xPlateEnd+30-gx0)/gcs);gny=Math.ceil((G.YTOP+90-gy0)/gcs);
+    cellHead=new Int32Array(gnx*gny);
+    t=0;travel=0;nSteps=0;brokenBonds=0;brokenLB=0;rebuilds=0;needRebuild=true;nB=0;history=[];bsY=0;bsV=0;bsM=P.bsLoad/P.g;lsIdx=null;lsYmin=null;
+    // settle under gravity with strong damping, plate fixed
+    var tS0=Date.now(),ns=0;
+    for(var it=0;it<40;it++){
+      for(var k2=0;k2<100;k2++)stepOnce(false,1.5);
+      ns+=100;var vm=0,nfast=0;for(i=nKin;i<N;i++){var vv=vx[i]*vx[i]+vy[i]*vy[i];if(vv>vm)vm=vv;if(vv>2.5e-3)nfast++;}
+      G.settleVmax=Math.sqrt(vm);G.settleFast=nfast;if(it>=8&&nfast<0.003*(N-nPlate))break;
+    }
+    G.settleSteps=ns;G.settleMs=Date.now()-tS0;
+    // bonds between touching neighbours of compatible rock bodies
+    rebuild();
+    var cap=(nbStart[N])|0;bI=new Int32Array(cap);bJ=new Int32Array(cap);bD0=new Float64Array(cap);bUs=new Float64Array(cap);bT=new Float64Array(cap);bS=new Float64Array(cap);bAlive=new Uint8Array(cap);bType=new Uint8Array(cap);
+    nB=0;nLB=0;
+    for(i=0;i<N;i++){for(var kk=nbStart[i];kk<nbStart[i+1];kk++){var j=nbJ[kk];
+      var dx=x[j]-x[i],dy=y[j]-y[i],d=Math.sqrt(dx*dx+dy*dy),rs=r[i]+r[j];
+      if(d>rs*1.08)continue;var kind=bondKind(mat[i],mat[j]);if(!kind)continue;if(P.smKinematic&&(kind===3||kind===6))continue;var str=bondStrength(kind);if(!(str>0))continue;
+      bI[nB]=i;bJ[nB]=j;bD0[nB]=Math.max(d,rs);bUs[nB]=0;var rb=0.5*rs;bT[nB]=str*rb;bS[nB]=str*rb*P.shearRatio;bAlive[nB]=1;bType[nB]=kind;if(kind===5)nLB++;nB++;}}
+    for(i=0;i<N;i++){x0[i]=x[i];y0[i]=y[i];vx[i]=0;vy[i]=0;brk[i]=0;lastBrk[i]=-1e9;hb[i]=y[i]-yP(x[i]);}
+    // material resting on the incoming (flat) plate starts moving with it: no impulsive start
+    for(i=nPlate;i<N;i++){if(x[i]>G.XW-5){vx[i]=-P.plateSpeed;vy[i]=-P.plateSpeed*dyP(x[i]);}}
+    for(i=0;i<nKin;i++){vx[i]=-P.plateSpeed;vy[i]=-P.plateSpeed*dyP(x[i]);}
+    // overturn marker pairs: each top-layer limestone particle with a bottom-layer one below it
+    var tops=[],bots=[];lsTotal=0;basTotal=0;
+    for(i=nPlate;i<N;i++){if(mat[i]===MAT_LST){tops.push(i);lsTotal++;}else if(mat[i]===MAT_LSB){bots.push(i);lsTotal++;}else if(mat[i]===MAT_BASALT)basTotal++;}
+    var pt=[],pb=[],pd=[];
+    for(var a=0;a<tops.length;a++){var ti=tops[a],best=-1,bd=1e9;
+      for(var b=0;b<bots.length;b++){var bj=bots[b];var ddy=y[ti]-y[bj],ddx=Math.abs(x[ti]-x[bj]);if(ddy<0.35*G.Hc||ddx>2*r0)continue;var sc=ddx+0.2*ddy;if(sc<bd){bd=sc;best=bj;}}
+      if(best>=0){pt.push(ti);pb.push(best);pd.push(Math.hypot(x[ti]-x[best],y[ti]-y[best]));}}
+    nPairs=pt.length;pT=Int32Array.from(pt);pB=Int32Array.from(pb);pD0=Float64Array.from(pd);
+    lsIdx=Int32Array.from(tops.concat(bots));lsYmin=new Float64Array(lsIdx.length);for(k2=0;k2<lsIdx.length;k2++)lsYmin[k2]=y[lsIdx[k2]];
+    t=0;travel=0;nSteps=0;brokenBonds=0;brokenLB=0;spsWinT=0;spsWinN=0;sps=0;
+    needRebuild=true;
+    return stats();
+  }
+
+  function step(n){
+    var t0=(typeof performance!=='undefined'?performance.now():Date.now());
+    for(var s=0;s<n;s++){stepOnce(true,P.gDamp);nSteps++;if(P.splayAt>0&&!splayDone&&travel>=P.splayAt)makeSplay();}
+    var t1=(typeof performance!=='undefined'?performance.now():Date.now());
+    spsWinT+=t1-t0;spsWinN+=n;
+    if(spsWinT>250){sps=spsWinN/(spsWinT/1000);spsWinT=0;spsWinN=0;}
+    else if(sps===0&&spsWinT>0)sps=spsWinN/(spsWinT/1000);
+  }
+
+  // guided physics: pre-weakened splay fault beneath the limestone (unbonded, low-friction band)
+  function makeSplay(){
+    splayDone=true;var i,cx=0,n=0,ymin=1e9,xmin=1e9;
+    for(i=nPlate;i<N;i++){if(alive[i]&&(mat[i]===MAT_LSB||mat[i]===MAT_LST)){cx+=x[i];n++;}}
+    if(!n)return;cx/=n;
+    var xmax=-1e9;for(i=nPlate;i<N;i++){if(alive[i]&&(mat[i]===MAT_LSB||mat[i]===MAT_LST)){if(y[i]<ymin)ymin=y[i];if(x[i]>xmax&&Math.abs(x[i]-cx)<40)xmax=x[i];}}
+    var ta=Math.tan(P.splayDip*Math.PI/180),qx=xmax,qy=ymin-P.splayBelow,ca=Math.cos(P.splayDip*Math.PI/180),w=P.splayWidth*P.r0,cnt=0;
+    splayLine={qx:qx,qy:qy,dip:P.splayDip};
+    for(i=nKin;i<N;i++){if(!alive[i])continue;var mt=mat[i];if(mt===MAT_LSB||mt===MAT_LST)continue;
+      var yl=qy+(x[i]-qx)*ta;if(Math.abs(y[i]-yl)*ca>w)continue;
+      if(y[i]<yP(x[i])+2*P.r0)continue;            // root: stop at the plate interface
+      muWeak[i]=1;lastBrk[i]=travel+30;cnt++;}
+    for(var b=0;b<nB;b++){if(bAlive[b]&&(muWeak[bI[b]]||muWeak[bJ[b]])){bAlive[b]=0;}}
+    setMu();splayLine.n=cnt;
+  }
+  function setParams(p){
+    for(var k in p)P[k]=p[k];
+    setMu();
+    if(p.bondLB!==undefined){for(var b=0;b<nB;b++)if(bType[b]===5){var rb=0.5*(r[bI[b]]+r[bJ[b]]);bT[b]=P.bondLB*rb;bS[b]=P.bondLB*rb*P.shearRatio;}}
+  }
+
+  function stats(){
+    var i,k,r0=P.r0,att=new Uint8Array(N);
+    // main basalt body = largest cluster connected by intact basalt bonds (all basalt if kinematic)
+    var par=new Int32Array(N);for(i=0;i<N;i++)par[i]=i;
+    function fnd(a){while(par[a]!==a){par[a]=par[par[a]];a=par[a];}return a;}
+    for(var b2=0;b2<nB;b2++){if(bAlive[b2]&&(bType[b2]===3||bType[b2]===6)){var ra=fnd(bI[b2]),rb2=fnd(bJ[b2]);if(ra!==rb2)par[ra]=rb2;}}
+    var csz=new Int32Array(N),best=-1,bsz=0;for(i=0;i<N;i++){if(mat[i]===MAT_BASALT&&alive[i]){var rt=fnd(i);csz[rt]++;if(csz[rt]>bsz){bsz=csz[rt];best=rt;}}}
+    var mainB=new Uint8Array(N);for(i=0;i<N;i++)if(mat[i]===MAT_BASALT&&alive[i]&&(P.smKinematic||fnd(i)===best))mainB[i]=1;
+    for(i=0;i<N;i++){for(k=nbStart[i];k<nbStart[i+1];k++){var j=nbJ[k];var a=mat[i],b=mat[j];
+      var la=(a===MAT_LSB||a===MAT_LST),lb=(b===MAT_LSB||b===MAT_LST);
+      if((la&&mainB[j])||(lb&&mainB[i])){var dx=x[j]-x[i],dy=y[j]-y[i],c=r[i]+r[j]+0.2*r0;if(dx*dx+dy*dy<c*c){if(la)att[i]=1;else att[j]=1;}}}}
+    // attachment = connected through intact limestone bonds to a limestone particle that touches basalt
+    var adjS=new Int32Array(N+1),adjL=[];
+    for(var bb=0;bb<nB;bb++){if(bAlive[bb]&&bType[bb]===4){adjS[bI[bb]+1]++;adjS[bJ[bb]+1]++;}}
+    for(i=0;i<N;i++)adjS[i+1]+=adjS[i];var adjA=new Int32Array(adjS[N]),fillp=adjS.slice(0,N);
+    for(bb=0;bb<nB;bb++){if(bAlive[bb]&&bType[bb]===4){adjA[fillp[bI[bb]]++]=bJ[bb];adjA[fillp[bJ[bb]]++]=bI[bb];}}
+    var stack=[];for(i=0;i<N;i++)if(att[i]&&alive[i])stack.push(i);
+    while(stack.length){var q=stack.pop();for(k=adjS[q];k<adjS[q+1];k++){var w=adjA[k];if(!att[w]&&alive[w]){att[w]=1;stack.push(w);}}}
+    var lsAlive=0,det=0,sumU=0,maxU=-1e9,ups=[],tcx=0,tcy=0,tn=0,bcx=0,bcy=0,bn=0,basAlive=0,lsWedge=0,sumX=0;
+    for(i=nPlate;i<N;i++){var mt=mat[i];
+      if(mt===MAT_LSB||mt===MAT_LST){if(!alive[i])continue;lsAlive++;if(!att[i])det++;var u=(y[i]-y0[i])/G.Hc;sumU+=u;if(u>maxU)maxU=u;ups.push(u);sumX+=x[i];
+        if(mt===MAT_LST){tcx+=x[i];tcy+=y[i];tn++;}else{bcx+=x[i];bcy+=y[i];bn++;}
+        var inCh=(x[i]<G.XB+2 && y[i]<yP(x[i])+G.gap+bsY+1.0);if(!inCh)lsWedge++;}
+      else if(mt===MAT_BASALT&&alive[i])basAlive++;}
+    ups.sort(function(a,b){return a-b;});
+    var exh=0,exhMax=0,ne=0;if(lsIdx)for(k=0;k<lsIdx.length;k++){i=lsIdx[k];if(!alive[i])continue;var e=(y[i]-lsYmin[k])/G.Hc;exh+=e;ne++;if(e>exhMax)exhMax=e;}
+    var inv=0,coh=0;
+    for(k=0;k<nPairs;k++){var ti=pT[k],bi=pB[k];if(!alive[ti]||!alive[bi])continue;var ddx=x[ti]-x[bi],ddy=y[ti]-y[bi],dd=Math.hypot(ddx,ddy);
+      if(dd<2.5*pD0[k]+2*r0){coh++;if(ddy<-0.5*dd)inv++;}}
+    var tilt=0;if(tn&&bn){var vx_=tcx/tn-bcx/bn,vy_=tcy/tn-bcy/bn;tilt=Math.acos(Math.max(-1,Math.min(1,vy_/(Math.hypot(vx_,vy_)+1e-9))))*180/Math.PI;}
+    var nAlive=0;for(i=0;i<N;i++)if(alive[i])nAlive++;
+    var lsN=Math.max(1,lsTotal);
+    // wedge surface profile (max y per 5-unit bin) for sanity checks
+    var prof=[];for(var xb=0;xb<420;xb+=5){var my=-1e9;for(i=nPlate;i<N;i++){if(alive[i]&&x[i]>=xb&&x[i]<xb+5&&mat[i]!==MAT_BASALT&&mat[i]!==MAT_LSB&&mat[i]!==MAT_LST&&y[i]>my)my=y[i];}prof.push(my>-1e8?Math.round(my*10)/10:null);}
+    return {particles:nAlive,particlesTotal:N,plateParticles:nPlate,stepsPerSec:Math.round(sps),steps:nSteps,time:+t.toFixed(2),travel:+travel.toFixed(1),dt:+dt.toFixed(5),
+      bonds:nB,brokenBonds:brokenBonds,brokenLBFrac:nLB?+(brokenLB/nLB).toFixed(3):0,rebuilds:rebuilds,
+      lsTotal:lsTotal,lsAliveFrac:+(lsAlive/lsN).toFixed(3),lsSubductedFrac:+(1-lsAlive/lsN).toFixed(3),
+      lsDetachedFrac:+(det/lsN).toFixed(3),lsMeanUplift:lsAlive?+(sumU/lsAlive).toFixed(2):null,lsMaxUplift:lsAlive?+maxU.toFixed(2):null,
+      lsP90Uplift:ups.length?+ups[Math.floor(0.9*(ups.length-1))].toFixed(2):null,lsMeanX:lsAlive?+(sumX/lsAlive).toFixed(1):null,
+      overturnFrac:nPairs?+(inv/nPairs).toFixed(3):0,overturnFracCoherent:coh?+(inv/coh).toFixed(3):0,coherentPairFrac:nPairs?+(coh/nPairs).toFixed(3):0,capTiltDeg:+tilt.toFixed(1),
+      lsInWedgeFrac:+(lsWedge/lsN).toFixed(3),splay:splayLine,lsMeanExhum:ne?+(exh/ne).toFixed(2):null,lsMaxExhum:+exhMax.toFixed(2),backstopUplift:+bsY.toFixed(2),basaltTotal:basTotal,basaltSubductedFrac:basTotal?+(1-basAlive/basTotal).toFixed(3):0,
+      settleSteps:G.settleSteps,settleMs:G.settleMs,settleVmax:+(G.settleVmax||0).toFixed(4),profile:prof};
+  }
+  function snapshot(withRad){
+    var pos=new Float32Array(2*N),c=new Uint8Array(N),rad=null;
+    var fw=P.faultWindow;for(var i=0;i<N;i++){pos[2*i]=x[i];pos[2*i+1]=y[i];c[i]=alive[i]?(col[i]+(travel-lastBrk[i]<fw?16:0)):255;}
+    if(withRad){rad=new Float32Array(N);for(i=0;i<N;i++)rad[i]=r[i];}
+    return {pos:pos,col:c,rad:rad,n:N,bsY:bsY,xp:(P.piston&&G.xEnd+1.5*P.r0-travel>G.XT+40)?G.xEnd+1.5*P.r0-travel:null};
+  }
+  function geometry(){return {bsY:bsY,xPiston:(P.piston&&G.xEnd+1.5*P.r0-travel>G.XT+40)?G.xEnd+1.5*P.r0-travel:null,XT:G.XT,LB:G.LB,TAN:G.TAN,XB:G.XB,YTOP:G.YTOP,XW:G.XW,poly:G.poly.map(function(p){return p.slice();}),xL:G.xL,xEnd:G.xEnd,xs:G.xs,Hc:G.Hc,gap:G.gap};}
+  return {reset:reset,step:step,stats:stats,snapshot:snapshot,setParams:setParams,geometry:geometry,params:function(){return Object.assign({},P);},
+          dt:function(){return dt;}};
+}
+</script>
+
+<script>
+"use strict";
+(function(){
+const qs=new URLSearchParams(location.search);
+const SYNC=qs.get('sync')==='1';
+const SRC=document.getElementById('physics-src').textContent;
+// Best parameter set found in the sweep (see REPORT.md)
+// emergent-only best: sed 18 (detach+uplift in 3/3 seeds); + guided splay at travel 450 gives the largest uplift (+2.5..3.0 cap heights, 3/3 seeds)
+const AKIYOSHI_PRESET={plateSpeed:1.0,sed:18,muDec:0.15,bondLB:30,seamount:1,splayAt:450};
+const PAL=['#a99ac8','#e8902f','#d9b98a','#b28a5c','#e2d6bd','#c9b48f','#3f8f4a','#88b2dc','#bcd8f2','#7d6248'];
+const PAL_ALL=[];for(let i=0;i<32;i++){const b=PAL[i&15]||'#f0f';if(i<16)PAL_ALL.push(b);else PAL_ALL.push(darken(b,0.55));}
+function darken(h,f){const n=parseInt(h.slice(1),16);const r=((n>>16)&255)*f|0,g=((n>>8)&255)*f|0,b=(n&255)*f|0;return 'rgb('+r+','+g+','+b+')';}
+
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d'),hud=document.getElementById('hud');
+let pos=null,col=null,rad=null,nPart=0,geom=null,stats=null,bsY=0,xp=null;
+let running=false,pending=false,substeps=16,frameMs=0,lastBatchMs=0,lastFrameT=0,fps=0,reqId=0;
+const waiters=new Map();
+let sim=null,worker=null;
+if(SYNC){const createSim=new Function(SRC+'\nreturn createSim;')();sim=createSim();}
+else{
+  const glue=`
+  const __s=createSim();
+  onmessage=function(e){const d=e.data;
+    if(d.type==='reset'){__s.reset(d.params,d.seed);const s=__s.snapshot(true);postMessage({type:'reset',id:d.id,geom:__s.geometry(),pos:s.pos,col:s.col,rad:s.rad,n:s.n,bsY:s.bsY,stats:__s.stats()},[s.pos.buffer,s.col.buffer,s.rad.buffer]);}
+    else if(d.type==='step'){const t0=performance.now();__s.step(d.n);const ms=performance.now()-t0;const s=__s.snapshot(false);
+      postMessage({type:'frame',id:d.id,pos:s.pos,col:s.col,n:s.n,bsY:s.bsY,xp:s.xp,ms:ms,stats:d.wantStats?__s.stats():null},[s.pos.buffer,s.col.buffer]);}
+    else if(d.type==='params'){__s.setParams(d.params);}
+  };`;
+  const url=URL.createObjectURL(new Blob([SRC,'\n',glue],{type:'text/javascript'}));
+  worker=new Worker(url);
+  worker.onmessage=e=>{const d=e.data;
+    if(d.type==='reset'){geom=d.geom;pos=d.pos;col=d.col;rad=d.rad;nPart=d.n;bsY=d.bsY;stats=d.stats;}
+    else if(d.type==='frame'){pos=d.pos;col=d.col;nPart=d.n;bsY=d.bsY;xp=d.xp;lastBatchMs=d.ms;if(d.stats)stats=d.stats;pending=false;}
+    const w=waiters.get(d.id);if(w){waiters.delete(d.id);w(stats);}
+  };
+}
+function call(msg){return new Promise(res=>{msg.id=++reqId;waiters.set(msg.id,res);worker.postMessage(msg);});}
+
+let curParams={},curSeed=1;
+function uiParams(){
+  const lb=+sLB.value;const bondLB=lb===0?0:+(0.5*Math.pow(400,lb/100)).toFixed(2); // 0.5 .. 200 (log)
+  return {plateSpeed:+sSpeed.value,sed:+sSed.value,muDec:+sDec.value,bondLB:bondLB,seamount:cSm.checked?1:0,splayAt:$('cSplay').checked?450:0,r0:qs.get('r0')?+qs.get('r0'):1};
+}
+function pullSync(withRad){const s=sim.snapshot(withRad);pos=s.pos;col=s.col;nPart=s.n;bsY=s.bsY;xp=s.xp;if(withRad){rad=s.rad;geom=sim.geometry();}}
+function doReset(params,seed){
+  curParams=Object.assign({},params);curSeed=seed;
+  msg.textContent='settling…';
+  if(SYNC){stats=sim.reset(params,seed);pullSync(true);msg.textContent='';draw();return stats;}
+  return call({type:'reset',params:params,seed:seed}).then(s=>{msg.textContent='';draw();return s;});
+}
+function doStep(n){
+  if(SYNC){sim.step(n);pullSync(false);stats=sim.stats();return stats;}
+  pending=true;return call({type:'step',n:n,wantStats:true});
+}
+
+// ---------------- drawing ----------------
+let VW=1,VH=1,S=1,OX=0,OY=0;let VX0=-25,VX1=430,VY0=-42,VY1=62;
+if(qs.get('view')){const v=qs.get('view').split(',').map(Number);VX0=v[0];VX1=v[1];VY0=v[2];VY1=v[3];}
+function resize(){const dpr=Math.min(2,window.devicePixelRatio||1);const w=cv.clientWidth,h=cv.clientHeight;cv.width=Math.max(1,w*dpr|0);cv.height=Math.max(1,h*dpr|0);
+  VW=cv.width;VH=cv.height;S=Math.min(VW/(VX1-VX0),VH/(VY1-VY0));OX=(VW-S*(VX1-VX0))/2;OY=(VH-S*(VY1-VY0))/2;}
+window.addEventListener('resize',()=>{resize();draw();});
+function X(x){return OX+(x-VX0)*S;}function Y(y){return VH-OY-(y-VY0)*S;}
+function yPg(x){const z=(geom.XT-x)/geom.LB;return -geom.TAN*geom.LB*(z>30?z:Math.log1p(Math.exp(z)));}
+const buckets=[];for(let i=0;i<32;i++)buckets.push([]);
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#bfe3ee';ctx.fillRect(0,0,VW,VH);
+  if(!geom||!pos)return;
+  // lithosphere (oceanic plate) below plate surface
+  ctx.fillStyle='#b9acd3';ctx.beginPath();ctx.moveTo(X(VX0-5),VH);
+  for(let x=VX0-5;x<=VX1+5;x+=2)ctx.lineTo(X(x),Y(yPg(x)-2));ctx.lineTo(X(VX1+5),VH);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#8f7fb3';ctx.beginPath();ctx.moveTo(X(VX0-5),VH);
+  for(let x=VX0-5;x<=VX1+5;x+=2)ctx.lineTo(X(x),Y(yPg(x)-14));ctx.lineTo(X(VX1+5),VH);ctx.closePath();ctx.fill();
+  // backstop
+  ctx.fillStyle='#8d8273';ctx.beginPath();geom.poly.forEach((p,i)=>{if(i)ctx.lineTo(X(p[0]),Y(p[1]+bsY));else ctx.moveTo(X(p[0]),Y(p[1]+bsY));});ctx.closePath();ctx.fill();
+  // particles, batched by colour
+  for(let c=0;c<32;c++)buckets[c].length=0;
+  for(let i=0;i<nPart;i++){const c=col[i];if(c===255)continue;const xx=pos[2*i];if(xx<VX0-2||xx>VX1+2)continue;buckets[c].push(i);}
+  for(let c=0;c<32;c++){const B=buckets[c];if(!B.length)continue;ctx.fillStyle=PAL_ALL[c];ctx.beginPath();
+    for(let q=0;q<B.length;q++){const i=B[q];const px=X(pos[2*i]),py=Y(pos[2*i+1]),pr=rad[i]*S*1.04;ctx.moveTo(px+pr,py);ctx.arc(px,py,pr,0,6.2832);}
+    ctx.fill();}
+  if(xp!==null&&xp<VX1){ctx.fillStyle='#55606a';ctx.fillRect(X(xp),Y(30),Math.max(2,S*1.2),Y(yPg(xp))-Y(30));}
+  // labels
+  ctx.fillStyle='rgba(20,30,40,.75)';ctx.font=(12*Math.min(2,window.devicePixelRatio||1))+'px sans-serif';
+  ctx.fillText('backstop (continental margin)',X(-20),Y(geom.YTOP+bsY+3));ctx.fillText('trench',X(geom.XT-8),Y(-12));ctx.fillText('oceanic plate →← moving',X(250),Y(-12));
+}
+function hudText(){
+  const s=stats||{};
+  return `particles ${s.particles||0} (plate ${s.plateParticles||0})  steps/s ${s.stepsPerSec||0}  substeps/frame ${substeps}
+frame ${frameMs.toFixed(1)} ms  fps ${fps.toFixed(0)}  batch ${lastBatchMs.toFixed(1)} ms  mode ${SYNC?'sync':'worker'}
+travel ${s.travel||0}  broken bonds ${s.brokenBonds||0}  LS-basalt bonds broken ${((s.brokenLBFrac||0)*100).toFixed(0)}%
+LS detached ${((s.lsDetachedFrac||0)*100).toFixed(0)}%  subducted ${((s.lsSubductedFrac||0)*100).toFixed(0)}%  uplift mean ${s.lsMeanUplift} max ${s.lsMaxUplift}  overturn ${((s.overturnFrac||0)*100).toFixed(0)}%  tilt ${s.capTiltDeg}°`;
+}
+// ---------------- main loop ----------------
+let statTick=0,externalShown=false;
+function frame(ts){
+  const t0=performance.now();
+  if(lastFrameT){const d=ts-lastFrameT;fps=fps*0.9+0.1*(1000/Math.max(1,d));}lastFrameT=ts;
+  if(running&&pos){
+    if(SYNC){const a=performance.now();sim.step(substeps);pullSync(false);lastBatchMs=performance.now()-a;if(++statTick%15===0)stats=sim.stats();}
+    else if(!pending){pending=true;const want=(++statTick%10===0);worker.postMessage({type:'step',id:0,n:substeps,wantStats:want});}
+    // adapt substeps so physics batch ~ 22 ms (keeps ~30 fps in sync mode; worker mode decoupled)
+    if(lastBatchMs>0){const target=22;substeps=Math.max(2,Math.min(400,Math.round(substeps*Math.min(1.25,Math.max(0.8,target/lastBatchMs)))));}
+  }
+  draw();
+  frameMs=performance.now()-t0;
+  if(!externalShown)hud.textContent=hudText();
+  requestAnimationFrame(frame);
+}
+
+// ---------------- UI ----------------
+const $=id=>document.getElementById(id);
+const sSpeed=$('sSpeed'),cSplay=$('cSplay'),sSed=$('sSed'),sDec=$('sDec'),sLB=$('sLB'),cSm=$('cSm'),nSeed=$('nSeed'),msg=$('msg'),bPlay=$('bPlay');
+function syncOut(){$('oSpeed').textContent=(+sSpeed.value).toFixed(2);$('oSed').textContent=sSed.value;$('oDec').textContent=(+sDec.value).toFixed(2);const p=uiParams();$('oLB').textContent=p.bondLB;}
+function setUI(p){if(p.plateSpeed!==undefined)sSpeed.value=p.plateSpeed;if(p.sed!==undefined)sSed.value=p.sed;if(p.muDec!==undefined)sDec.value=p.muDec;
+  if(p.bondLB!==undefined)sLB.value=p.bondLB<=0?0:Math.round(100*Math.log(p.bondLB/0.5)/Math.log(400));if(p.seamount!==undefined)cSm.checked=!!p.seamount;if(p.splayAt!==undefined)$('cSplay').checked=p.splayAt>0;syncOut();}
+[sSpeed,sDec,sLB].forEach(el=>el.addEventListener('input',()=>{syncOut();const p=uiParams();const live={plateSpeed:p.plateSpeed,muDec:p.muDec,bondLB:p.bondLB};
+  if(SYNC)sim.setParams(live);else worker.postMessage({type:'params',params:live});}));
+sSed.addEventListener('input',syncOut);
+bPlay.onclick=()=>{running=!running;bPlay.textContent=running?'Pause':'Play';};
+$('bReset').onclick=()=>{running=false;bPlay.textContent='Play';doReset(uiParams(),+nSeed.value||1);};
+$('bPreset').onclick=()=>{setUI(AKIYOSHI_PRESET);running=false;bPlay.textContent='Play';doReset(Object.assign(uiParams(),AKIYOSHI_PRESET),+nSeed.value||1);};
+cSm.addEventListener('change',()=>{});
+
+// ---------------- test hooks ----------------
+window.__sim={
+  reset:(params,seed)=>doReset(Object.assign({r0:qs.get('r0')?+qs.get('r0'):1},params||{}),seed||1),
+  step:(n)=>doStep(n||1),
+  stats:()=>SYNC?(stats=sim.stats()):stats,
+  draw:()=>{draw();hud.textContent=hudText();},
+  setRunning:(b)=>{running=!!b;bPlay.textContent=running?'Pause':'Play';},
+  perf:()=>({substeps,frameMs,fps,lastBatchMs,stepsPerSec:stats&&stats.stepsPerSec}),
+  // render an externally computed snapshot (Node sweep output) for screenshots
+  drawExternal:(snap)=>{xp=(snap.geom&&snap.geom.xPiston!=null&&snap.geom.xPiston>snap.geom.XT+40)?snap.geom.xPiston:null;if(snap.view){VX0=snap.view[0];VX1=snap.view[1];VY0=snap.view[2];VY1=snap.view[3];resize();}geom=snap.geom;nPart=snap.n;bsY=snap.bsY||snap.geom.bsY||0;pos=Float32Array.from(snap.pos);col=Uint8Array.from(snap.col);rad=Float32Array.from(snap.rad);stats=snap.stats||stats;externalShown=true;hud.style.left='auto';hud.style.right='8px';hud.style.top='auto';hud.style.bottom='6px';draw();hud.textContent=(snap.title?snap.title+'\n':'')+hudText();},
+  sync:SYNC
+};
+resize();syncOut();
+const start=qs.get('preset')==='akiyoshi'?Object.assign(uiParams(),AKIYOSHI_PRESET):uiParams();
+if(qs.get('preset')==='akiyoshi')setUI(AKIYOSHI_PRESET);
+const rr=doReset(start,+(qs.get('seed')||1));
+Promise.resolve(rr).then(()=>{if(qs.get('autoplay')==='1'){running=true;bPlay.textContent='Pause';}});
+requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

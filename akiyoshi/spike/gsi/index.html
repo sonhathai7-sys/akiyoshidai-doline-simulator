@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Akiyoshidai GSI DEM spike</title>
+<style>
+ body{margin:0;font:14px/1.4 system-ui,sans-serif;background:#12161a;color:#dde}
+ #wrap{max-width:560px;margin:0 auto;padding:8px}
+ canvas{width:100%;aspect-ratio:1;display:block;background:#000;image-rendering:auto}
+ pre{background:#1d242b;padding:8px;margin:6px 0;white-space:pre-wrap}
+ #attr{font-size:12px;color:#9ab}#attr a{color:#8cf}
+</style></head><body><div id="wrap">
+<canvas id="c" width="512" height="512"></canvas>
+<div id="attr"></div>
+<pre id="out">loading...</pre>
+</div>
+<script type="module">
+import { loadHeightmapOrFallback, squareBBox, AKIYOSHIDAI_CENTER, ATTRIBUTION_TEXT, ATTRIBUTION_URL } from './gsi-dem.js';
+const q = new URLSearchParams(location.search);
+const size = +(q.get('size') || 512), zoom = +(q.get('zoom') || 14), dataset = q.get('dataset') || 'dem_png';
+const bbox = squareBBox(AKIYOSHIDAI_CENTER.lon, AKIYOSHIDAI_CENTER.lat, +(q.get('km') || 20));
+const out = document.getElementById('out');
+const hm = q.get('offline') ? Object.assign((await import('./gsi-dem.js')).syntheticHeightmap({ ...bbox, size }), { fallbackReason: 'offline=1' })
+  : await loadHeightmapOrFallback({ ...bbox, size, zoom, dataset, onProgress: (d, n) => out.textContent = `tiles ${d}/${n}` });
+
+// hillshade (sun from NW, 45 deg) + hypsometric tint
+const { heights: H, size: N, min, max } = hm;
+const cs = hm.metresPerPixelX, cy = hm.metresPerPixelY, exag = 2;
+const az = 315 * Math.PI / 180, alt = 45 * Math.PI / 180;
+const ctx = document.getElementById('c').getContext('2d');
+const cv = ctx.canvas; cv.width = cv.height = N;
+const img = ctx.createImageData(N, N);
+const at = (x, y) => H[Math.min(N - 1, Math.max(0, y)) * N + Math.min(N - 1, Math.max(0, x))];
+for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+  const dzdx = ((at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1))) / (8 * cs) * exag;
+  const dzdy = ((at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1))) / (8 * cy) * exag;
+  const slope = Math.atan(Math.hypot(dzdx, dzdy)), aspect = Math.atan2(dzdy, -dzdx);
+  let s = Math.cos(Math.PI / 2 - alt) * Math.cos(slope) + Math.sin(Math.PI / 2 - alt) * Math.sin(slope) * Math.cos(az - aspect);
+  s = Math.max(0, s);
+  const t = (H[y * N + x] - min) / Math.max(1e-6, max - min);
+  const r = 90 + 120 * t, g = 140 + 80 * t - 40 * t * t, b = 70 + 100 * t * t;
+  const i = (y * N + x) * 4; const k = 0.25 + 0.9 * s;
+  img.data[i] = Math.min(255, r * k); img.data[i + 1] = Math.min(255, g * k); img.data[i + 2] = Math.min(255, b * k); img.data[i + 3] = 255;
+}
+ctx.putImageData(img, 0, 0);
+
+document.getElementById('attr').innerHTML = hm.source === 'gsi'
+  ? `<a href="${ATTRIBUTION_URL}" target="_blank" rel="noopener" id="attrlink">${ATTRIBUTION_TEXT}</a>`
+  : `Synthetic fallback terrain (no real data). GSI attribution applies only when tiles are loaded: <a href="${ATTRIBUTION_URL}">${ATTRIBUTION_TEXT}</a>`;
+out.textContent =
+  `source: ${hm.source}${hm.fallbackReason ? ' (fallback: ' + hm.fallbackReason + ')' : ''}\n` +
+  `dataset/zoom: ${hm.dataset}/${hm.zoom}  tiles: ${JSON.stringify(hm.tiles)}\n` +
+  `size: ${N}x${N}\nmin: ${min.toFixed(2)} m  max: ${max.toFixed(2)} m\n` +
+  `metres/pixel: ${hm.metresPerPixelX.toFixed(2)} (E-W) x ${hm.metresPerPixelY.toFixed(2)} (N-S)`;
+window.__hm = { source: hm.source, min, max, size: N, mppX: hm.metresPerPixelX, mppY: hm.metresPerPixelY, tiles: hm.tiles, reason: hm.fallbackReason || null };
+window.__done = true;
+</script></body></html>
