@@ -853,7 +853,9 @@ export function createRenderer(canvas) {
     drawLabels(V, labels, reserved);
   }
 
-  return { resize, frame, ctx };
+  // Pieces that other pictures (chapter 3's collision) draw with, for one look.
+  const kit = { tex, tile, sky, water, shafts, surface, bottomFade, drawLabels, arrow, roundRect };
+  return { resize, frame, ctx, kit };
 }
 
 function hex(c) { const n = parseInt(c.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }

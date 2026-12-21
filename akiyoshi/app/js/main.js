@@ -135,7 +135,7 @@ let renderer, last = performance.now(), dprNow = 0, sizeNow = '';
 // Resolution cap: lowered (2 -> 1.5 -> 1) if frames stay slow, never raised again.
 let dprCap = 2, slowT = 0, frameAvg = 16;
 function watchSpeed(dtMs) {
-  frameAvg += (dtMs - frameAvg) * 0.05;
+  frameAvg += (dtMs - frameAvg) * 0.05; app.frameAvg = frameAvg;
   if (frameAvg > 30 && dprCap > 1 && (window.devicePixelRatio || 1) > 1) {
     slowT += dtMs;
     if (slowT > 2500) { dprCap = dprCap > 1.5 ? 1.5 : 1; slowT = 0; frameAvg = 16; app.dprCap = dprCap; }
@@ -211,6 +211,9 @@ function frame(now) {
       if (info.ended) app.ui.caption(null);
       else app.ui.caption(ch.beats[info.beat].key);
       lastExploreBeat = -1;
+    } else if (ch.exploreCaption) {
+      const k = ch.exploreCaption(app, info);
+      if (k !== lastExploreBeat) { if (k) app.ui.caption(k, 8); lastExploreBeat = k; }
     } else {
       const b = beatForAge(ch.beats, info.age);
       if (b !== lastExploreBeat) { if (lastExploreBeat !== -1 || app.touched) app.ui.caption(ch.beats[b].key, 7); lastExploreBeat = b; }

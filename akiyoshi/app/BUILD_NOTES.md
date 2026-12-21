@@ -86,3 +86,57 @@ cd app && node tests/run.js
 3. Add the chapter’s keys (`ch3.b1…`, controls, About paragraph) to all three JSON files; `tests/run.js` checks that every used key exists.
 4. Continuity for chapter 3: same orientation and palette as `spike/dem` (continent left, plate moving left; wedge `#d9b98a`, chert `#e8902f`, basalt `#3f8f4a`, limestone `#9ec3e6`). The end of chapter 2 already draws the trench at 6,200 km, the bending slab, trench fill and the accretionary wedge; the seamount reaches the trench’s outer slope at 260 Ma with about 1.6 km of limestone.
 5. For a DEM worker or WebGL chapter: `view` gives the canvas size and safe area (`view.safe`, `view.avoid`); the transport drives `app.clock` (age in Ma) for you; the adaptive resolution lives in `main.js` (`dprCap`).
+
+---
+
+# Phase 2 build notes: chapter 3, the collision
+
+Date: 2026-12-21.
+
+| File | Role |
+|---|---|
+| `js/chapters/ch3.js` | The chapter: 7 beats (260 → 250 Ma), camera, labels, readouts, experiment controls, captions that follow what a live run did. |
+| `js/dem/physics.js` | The model (DEM). Pure, no DOM. Rewritten from `spike/dem`; see below. |
+| `js/dem/run.js`, `worker.js`, `live.js` | Physics → frames; the module worker; the live experiment (worker, or short slices on the main thread if there are no module workers). |
+| `js/dem/track.js` | A recording (`Track`): Int16 positions at 1/64 unit every 4 units of travel. File format of the baked run. |
+| `js/dem/story.js` | Settings of the baked run; travel ↔ years (52 units per Myr). |
+| `js/dem/scene.js` | The picture: sea, plate, volcano, rock, marks, labels. Uses `renderer.kit` from `section2d/render.js`. |
+| `js/dem/rocks.js` | WebGL2: draws the grains as continuous bedded rock, and active faults as pale lines (shear rate of the velocity field). Falls back to disks in Canvas2D. |
+| `data/ch3-story.json` | The baked run (3.8 MB, 1.2 MB gzipped). `node tools/bake.mjs` makes it. **Bake again after any change to `physics.js`.** |
+| `tests/i18n_ch3.py` | Source of chapter 3's strings; writes them into the three JSON files. |
+| `tests/collision.mjs` | Outcomes of the experiment settings over several seeds (slow). |
+
+Shell changes: `exploreCaption` (optional) in the chapter contract; `renderer.kit`; `app.frameAvg`; `#ctrls{display:contents}` so controls and the time slider share rows; `text-wrap:balance` on captions.
+
+## The model
+Units: 1 = one grain radius, gravity = density = 1. About 3,400 grains at the start, 5,500 alive at the end. x to the right is seaward.
+
+| Part | How |
+|---|---|
+| Plate and volcano | One moving height-field boundary with friction, not grains. The volcano is rigid and always goes down (unless condition B stops it). Saves about 1,000 grains against the prototype. |
+| Continent | Coarser, strongly bonded grains, so it bends and cracks as the volcano passes. Rough wall at the landward end above a 4-unit channel. |
+| Older wedge | Starts as tilted slices, each with chert at its base (drawn starting state, not computed). |
+| Incoming sheet | Chert, a weak layer, trench fill; new columns are added at x = 350, settle, then harden. |
+| Limestone | 16.5 half-width × 10 high, with a basalt sliver at its base, glued to the volcano by breakable anchors of strength `bCap`. |
+| Erosion, basin fill | Rock more than 5 units above the land is removed. After the splay forms, hollows behind the outer ridge fill with loose sediment. |
+
+**Emerges:** scraping-off and thickening, the plate-boundary fault, the bulge over the volcano and the sinking after it, *where* the limestone is cut (depends on `bCap`), carrying down to about 45 units under the surface, the outer ridge, the new wedge seaward of a stuck volcano.
+
+**Guided:** once the limestone is loose, the volcano is 46 units ahead and x < 105: a weak band dipping 30° under the limestone; crushed rock around it; the limestone moves as a rigid block at 0.46 × plate speed up the band and turns 175° over 170 units of travel; near sea level it is handed back to the free physics. `splay: 0` or `roll: 0` switch these off.
+
+Why the rise is guided: with thick fill, a mid-level weak layer, or a locked plate boundary, the wedge thickened at its front and the limestone stayed deep or went on down (5 set-ups tried). This agrees with the spike.
+
+## Baked run
+Seed 1, plate speed 1 (live runs use 1.5; slower fills the space behind the rising block better). Cut at travel 183 under 28 units of rock, splay 246, turning 286–456, released 474; ends 180° turned under 12 units of cover.
+
+## Test results (2026-12-21)
+- `node tests/run.js`: 525 passed, 0 failed (about 4 min on 2 cores). Chapters 1-3 in JA/VI/EN, landscape and portrait; chapter 3 also without WebGL2, without workers, with the worker file blocked and with the recording missing.
+- `node tests/collision.mjs 1,2`: 18 of 18 runs end as expected (9 settings, 2 seeds; about 7 min).
+
+## Known issues and open points
+- **Not checked against the pamphlet itself** (the PDF was not in the hand-off package). Captions follow DESIGN.md, the brief, Wakita (2023) and Wakita et al. (2018).
+- Condition B is a simplification: the volcano stops; the plate goes on. The plateau or arc that causes it is not drawn, and the trench does not jump seaward.
+- Not run on a real iPad. In headless Chrome without a GPU: 9–10 fps at 1180×820, live physics 10–20 units/s (1× needs 11). The clock waits if the physics is slower. If frames stay slow the rock is drawn coarser; if the physics ran slower than 8 units/s, the next run uses a higher plate speed.
+- A gap can open for a moment under the limestone when it starts to turn, larger in live runs. It is drawn as plain brown rock.
+- Live runs may differ slightly between browsers (chaotic system); the events are triggered by state, so outcomes hold.
+- Sizes are not to scale: the volcano is far narrower than the real one, and 10 Myr of plate motion is 520 units.

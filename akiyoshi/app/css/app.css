@@ -57,7 +57,7 @@ body.paused #yrs{color:#e9dfc6}
 
 /* ---- caption ---- */
 #cap{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(var(--dockH) + 12px);width:min(86vw,700px);text-align:center;font-size:21px;line-height:1.32;color:#f3ecdc;
-  text-shadow:0 1px 14px #000,0 0 3px #000,0 0 1px #000;opacity:0;transition:opacity .7s;pointer-events:none}
+  text-shadow:0 1px 14px #000,0 0 3px #000,0 0 1px #000;opacity:0;transition:opacity .7s;pointer-events:none;text-wrap:balance}
 #cap.on{opacity:1}
 html[lang=ja] #cap{font-size:20px;line-height:1.45}
 
@@ -90,11 +90,12 @@ html[lang=ja] #cap{font-size:20px;line-height:1.45}
 #dots button[aria-current=step] i{background:#e9dfc6;transform:scale(1.35)}
 #dots button.done i{background:#9a968a}
 #pExplore{flex-wrap:wrap;justify-content:center;gap:4px 18px;padding:6px 16px;border-radius:18px}
-#ctrls{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 18px}
+#ctrls{display:contents}
 .ctl{display:flex;align-items:center;gap:9px;font-size:13px;color:#a9a497}
 .ctl .val{min-width:4.2em;color:#ece6d8;font-variant-numeric:tabular-nums}
 .ctl .gr{display:flex;gap:2px}
 .ctl .gr button{padding:6px 10px;font-size:13px}
+.ctl .gr button:disabled{opacity:.38}
 .ctl .gr button[aria-pressed=true]{background:rgba(236,230,216,.16);color:#f3ecdc}
 .scrub{display:flex;align-items:center;gap:9px;font-size:13px;color:#a9a497}
 .scrub .lbl{min-width:3em}

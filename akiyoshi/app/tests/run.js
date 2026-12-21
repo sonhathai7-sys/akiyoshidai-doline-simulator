@@ -1,12 +1,15 @@
-// Test runner for phase 1 (chapters 1-2 and the shell).
+// Test runner for chapters 1-3 and the shell.
 //   node tests/run.js            (from the app folder; needs playwright and /usr/bin/google-chrome)
 // It serves the app folder itself on a free local port, then:
 //   1. unit-checks the models (depth, thickness, reef survival on the presets);
 //   2. loads the page in JA, VI and EN at 1180x820 and 820x1180 (touch);
 //   3. checks for console errors and for missing i18n keys;
-//   4. steps through every beat of chapters 1-2 in story mode, the end panel,
-//      explore mode with all three routes, the About panel and the language switch;
-//   5. saves up to 10 screenshots to tests/shots/.
+//   4. steps through every beat of chapters 1-3 in story mode, the end panel,
+//      explore mode (chapter 2's routes, chapter 3's live collision), the About
+//      panel and the language switch;
+//   5. saves screenshots to tests/shots/;
+//   6. checks chapter 3's fallbacks: no WebGL2, no Worker, recording missing.
+// What the collision does with other settings and seeds is in tests/collision.mjs.
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -69,6 +72,24 @@ async function unit() {
   near(T.storyAt(st, 1).age, 380, 1e-9, 'story hold');
   near(T.storyAt(st, 6).age, 375, 1e-9, 'story linear');
   ok(T.storyAt(st, 15).ended, 'story end');
+  // chapter 3: the baked run tells the story its captions tell
+  const K = await import(pathToFileURL(path.join(APP, 'js/dem/track.js')).href);
+  const D = await import(pathToFileURL(path.join(APP, 'js/dem/story.js')).href);
+  const C3 = (await import(pathToFileURL(path.join(APP, 'js/chapters/ch3.js')).href)).default;
+  const j = JSON.parse(fs.readFileSync(path.join(APP, 'data/ch3-story.json'), 'utf8')), tr = K.decode(j);
+  const again = K.decode(JSON.parse(JSON.stringify(K.encode(tr, {}))));
+  ok(tr.frames.every((f, i) => f.pos.length === again.frames[i].pos.length && f.pos.every((v, k) => v === again.frames[i].pos[k])), 'recording survives encode/decode');
+  ok(tr.head >= D.T_END, `recording reaches the chapter's end (${tr.head.toFixed(0)} of ${D.T_END})`);
+  const at = (T) => tr.at(T).a.meta, last = at(D.T_END), ev = last.ev, beatOf = (T) => C3.beats.findIndex((b) => T >= D.travelAt(b.at) - 1e-6 && T < D.travelAt(b.to));
+  out.collision = { ...ev, end: last.cap };
+  ok(beatOf(ev.cut) === 3, `limestone is cut loose in beat 4 (travel ${ev.cut}, beat ${beatOf(ev.cut) + 1})`);
+  ok(at(ev.cut + 4).cap.cover > 18, `the cut is deep under the complex (cover ${at(ev.cut + 4).cap.cover})`);
+  ok(beatOf(ev.splay) === 4, `splay fault forms in beat 5 (travel ${ev.splay})`);
+  ok(ev.rollStart >= ev.splay && beatOf(ev.rollEnd) === 5, `limestone is turned over by the end of beat 6 (travel ${ev.rollStart}-${ev.rollEnd})`);
+  ok(Math.abs(last.cap.turn - 180) < 15, `limestone ends upside down (${last.cap.turn} deg)`);
+  ok(last.cap.frac === 1 && last.cap.cover < 16, `limestone ends whole and near the surface (cover ${last.cap.cover})`);
+  ok(last.smX < -100, 'the volcano has gone down with the plate');
+  ok(C3.beats.every((b, i) => i === 0 || b.at === C3.beats[i - 1].to) && C3.beats[6].to === 250, 'chapter 3 beats join up, 260 to 250 Ma');
   return out;
 }
 
@@ -100,9 +121,13 @@ async function main() {
     'ja-port-ch1-b1': 'ch1 beat 1 (ridge), JA portrait',
     'vi-port-ch2-b5': 'ch2 beat 5 (Hawaii comparison), VI portrait',
     'en-port-ch1-explore': 'ch1 explore, plate age 80 Myr, EN portrait',
+    'ja-land-ch3-b4': 'ch3 beat 4 (cut at depth), JA landscape',
+    'en-land-ch3-b6': 'ch3 beat 6 (turning over), EN landscape',
+    'vi-port-ch3-b7': 'ch3 beat 7 (end), VI portrait',
+    'ja-land-ch3-explore': 'ch3 live experiment, JA landscape',
   };
   const snap = async (page, name) => {
-    if (!wanted[name] || shots >= 10) return;
+    if (!wanted[name] || shots >= 14) return;
     await page.waitForTimeout(900);
     await page.screenshot({ path: path.join(SHOTS, name + '.jpg'), type: 'jpeg', quality: 82 });
     shots++;
@@ -121,9 +146,10 @@ async function main() {
       await page.waitForTimeout(400);
       ok((await page.evaluate(() => document.documentElement.lang)) === lang, `${tag}: html lang`);
 
-      // story mode: every beat of chapters 1 and 2, using the dock's Next button
-      for (const ch of [1, 2]) {
+      // story mode: every beat of chapters 1 to 3, using the dock's Next button
+      for (const ch of [1, 2, 3]) {
         await page.evaluate((ch) => __app.goChapter(ch, 'story'), ch);
+        if (ch === 3) await page.waitForFunction(() => __app.chapter.story && __app.chapter.m, null, { timeout: 20000 }).catch(() => ok(false, `${tag}: chapter 3 recording loads`));
         const n = await page.evaluate(() => __app.chapter.beats.length);
         for (let i = 0; i < n; i++) {
           if (i > 0) await page.tap('#bNext');
@@ -145,8 +171,8 @@ async function main() {
         await page.waitForTimeout(250);
         const end = await page.evaluate(() => ({ end: !document.getElementById('pEnd').hidden, next: !document.getElementById('bNextCh').hidden, soon: !document.getElementById('endSoon').hidden, age: __app.clock.age }));
         ok(end.end, `${tag} ch${ch}: end panel shown`);
-        ok(ch === 1 ? end.next : end.soon, `${tag} ch${ch}: end offers ${ch === 1 ? 'chapter 2' : 'coming soon'}`);
-        ok(Math.abs(end.age - (ch === 1 ? 340 : 260)) < 1e-6, `${tag} ch${ch}: clock at chapter end`);
+        ok(ch < 3 ? end.next : end.soon, `${tag} ch${ch}: end offers ${ch < 3 ? 'the next chapter' : 'coming soon'}`);
+        ok(Math.abs(end.age - [340, 260, 250][ch - 1]) < 1e-6, `${tag} ch${ch}: clock at chapter end`);
         if (ch === 1) await snap(page, `${tag}-ch1-end`);
         if (ch === 1) {
           await page.tap('#bNextCh'); await page.waitForTimeout(200);
@@ -154,8 +180,8 @@ async function main() {
         }
       }
       // coming-soon tabs are not clickable
-      const soon = await page.evaluate(() => [...document.querySelectorAll('#tabs button.soon')].every((b) => b.disabled));
-      ok(soon, `${tag}: chapters 3-7 disabled`);
+      const soon = await page.evaluate(() => [...document.querySelectorAll('#tabs button.soon')].every((b) => b.disabled) && document.querySelectorAll('#tabs button.soon').length === 4);
+      ok(soon, `${tag}: chapters 4-7 disabled`);
 
       // explore mode, chapter 1: probe slider
       await page.evaluate(() => __app.goChapter(1, 'story'));
@@ -186,6 +212,25 @@ async function main() {
       ok(cu.route === 'custom' && !cu.alive && cu.d < 14, `${tag}: custom route at 38 deg drowns soon after the change (${cu.d})`);
       await snap(page, `${tag}-ch2-explore`);
       await page.evaluate(() => __app.chapter.setRoute(__app, 'akiyoshi'));
+
+      // explore mode, chapter 3: the live run starts, settings restart it, time can be scrubbed back
+      await page.evaluate(() => __app.goChapter(3, 'explore'));
+      const deep = tag === 'ja-land' ? 250 : 30;
+      const far = await page.waitForFunction((T) => { const c = __app.chapter; if (c.live && c.live.ready) c.live.want(T + 2); return c.live && c.live.ready && c.live.track.head >= T; }, deep, { timeout: 120000 }).then(() => true, () => false);
+      ok(far, `${tag}: ch3 live run computes`);
+      if (tag === 'ja-land') {
+        await page.evaluate(() => { __app.clock.age = 260 - 250 / 52; __app.clock.playing = false; __app.cam = null; }); await page.waitForTimeout(500);
+        const f = await page.evaluate(() => ({ worker: !!__app.chapter.live.worker, cut: __app.chapter.m.ev.cut, st: document.getElementById('stats').textContent }));
+        ok(f.worker && f.cut > 120, `${tag}: ch3 runs in a worker and cuts the limestone loose under the complex (travel ${f.cut})`);
+        await snap(page, `${tag}-ch3-explore`);
+      }
+      await page.evaluate(() => { __app.clock.setAge(259.8); __app.clock.playing = false; }); await page.waitForTimeout(150);
+      ok((await page.evaluate(() => __app.chapter.m && Math.abs(__app.chapter.m.T - 10.4) < 0.1)), `${tag}: ch3 time slider goes back`);
+      const id0 = await page.evaluate(() => __app.chapter.live.id);
+      await page.tap('#ctrls [data-kind=b]');
+      await page.waitForFunction((id) => __app.chapter.live.id > id && __app.chapter.live.ready, id0, { timeout: 20000 }).catch(() => {});
+      const nb = await page.evaluate(() => ({ id: __app.chapter.live.id, kind: __app.chapter.ran.kind, fx: [...document.querySelectorAll('#ctrls [data-fx]')].every((b) => b.disabled) }));
+      ok(nb.id === id0 + 1 && nb.kind === 'b' && nb.fx, `${tag}: changing a ch3 setting restarts the run`);
 
       // About panel
       await page.evaluate(() => __app.goChapter(1, 'story'));
@@ -227,6 +272,30 @@ async function main() {
       ok(errors.length === 0 && appErr.length === 0, `${tag}: no console errors ${JSON.stringify(errors.concat(appErr)).slice(0, 300)}`);
       await ctx.close();
     }
+  }
+
+  // chapter 3 without WebGL2, without workers, without the recording
+  for (const [name, init, block] of [
+    ['no WebGL2', () => { const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, o) { return t === 'webgl2' ? null : g.call(this, t, o); }; }, false],
+    ['no Worker', () => { delete window.Worker; }, false],
+    ['blocked worker', () => {}, false],
+    ['no recording', () => {}, true]]) {
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 } }), page = await ctx.newPage(), errs = [];
+    page.on('pageerror', (e) => errs.push(e.message));
+    await page.addInitScript(init);
+    if (block) await page.route('**/ch3-story.json', (r) => r.fulfill({ status: 404, body: '' }));
+    if (name === 'blocked worker') await page.route('**/worker.js', (r) => r.fulfill({ status: 404, body: '' }));
+    await page.goto(`${base}?lang=en&ch=3`);
+    await page.waitForFunction(() => window.__app && window.__app.ready);
+    if (!block) await page.waitForFunction(() => __app.chapter.m, null, { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(700);
+    ok(block ? await page.evaluate(() => __app.chapter.failed && !__app.chapter.m) : await page.evaluate(() => !!__app.chapter.m), `ch3 ${name}: story ${block ? 'says the recording is missing' : 'plays'}`);
+    await page.click('#mExplore');
+    await page.waitForFunction(() => { const c = __app.chapter; return c.live && c.live.ready && c.live.track.head > 8; }, null, { timeout: 40000 }).catch(() => {});
+    const r = await page.evaluate(() => ({ head: __app.chapter.live.track.head, inline: !!__app.chapter.live.inline, e: __app.errors }));
+    ok(r.head > 8 && r.inline === /worker/i.test(name), `ch3 ${name}: experiment runs (${r.head.toFixed(0)}, inline ${r.inline})`);
+    ok(errs.length === 0 && r.e.length === 0, `ch3 ${name}: no errors ${JSON.stringify(errs.concat(r.e)).slice(0, 200)}`);
+    await ctx.close();
   }
 
   // reduced motion still works

@@ -65,3 +65,21 @@ Clock = year shown. Cross-section runs left (ridge/younger) to right or as the p
 7. ch2.b6: the pamphlet shows the limestone "accreted" at 260 Ma; the p10 text says accretion then ~10 My later the end-Permian extinction (~250 Ma). Do not mention the extinction in ch1/ch2.
 8. Japanese 億/万 formatting for the clock is described in the `time.mya_ja_note` key (n=340 -> 3億4000万年).
 9. Vietnamese and English are translations of my Japanese captions; Japanese captions are original wording in the pamphlet's tone, not pamphlet quotes (the pamphlet text is paraphrased).
+
+---
+
+# Content brief: Chapter 3 (260 -> 250 Ma)
+
+**The pamphlet PDF was not available when this was written.** "Design" = DESIGN.md §1 (its summary of the pamphlet's model). Check every row marked Design against PDF p10.
+
+| Statement in the app | Source |
+|---|---|
+| Limestone and seamount reach the trench about 260 Ma; accretion about 10 Myr before the extinction at about 250 Ma | brief above (PDF p8, p10) |
+| Trench-fill sediment, chert and mud are scraped off and stacked as the accretionary complex | Design; general geology |
+| The décollement cuts the limestone from the seamount deep in the complex; the limestone then rises along the giant splay fault / out-of-sequence thrust | Design (condition A); Wakita et al. (2018) Heliyon 4, e01084; Wakita (2023) 山口学研究 3 |
+| The volcano's main body is lost into the mantle; the basalt under the limestone is its uppermost sliver | Wakita (2023) |
+| Much of the limestone at the surface is overturned; no agreed mechanism | Wakita (2023); Wakita et al. (2025) Geosciences 15, 56 |
+| Condition B: a light plateau or arc jams subduction, the seamount stops, new subduction starts seaward | Design only |
+
+Not stated in the app because no source gives a number: depth of the cut, speed and time of the rise, date of the overturning.
+Terms: Wakita (2023) writes 分岐断層 and 順序外衝上断層; the app uses 巨大分岐断層 and 順序外スラスト as in DESIGN.md.

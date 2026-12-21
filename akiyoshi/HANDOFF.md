@@ -57,3 +57,21 @@ Kết luận: chọn **vật lý có dẫn hướng**.
 - Cách gắn một chương mới vào khung: xem `app/BUILD_NOTES.md` (mục cuối) và `js/chapters/index.js`.
 - Bản xem thử: artifact "Mine-Akiyoshidai Deep Time: how Akiyoshidai was made".
 - Việc tiếp theo: giai đoạn 2, đưa DEM sandbox (spike/dem) vào làm chương 3 theo hợp đồng chương. Hướng đã chọn là vật lý có dẫn hướng (xem phần kết luận giai đoạn 0).
+
+## Giai đoạn 2 (2026-12-21): xong
+- `app/js/chapters/ch3.js` và `app/js/dem/`: chương 3, va chạm và 付加体, 260 → 250 triệu năm. 7 cảnh câu chuyện và chế độ thử nghiệm, đủ JA/VI/EN.
+- **Vật lý viết lại theo Wakita (2018, 2023)**, không dùng nguyên prototype. Prototype cắt đá vôi ngay ở rìa rãnh và giữ lại cả núi lửa. Bản mới:
+  - Đá vôi được kéo xuống dưới 付加体 rồi デコルマ mới cắt rời; thân núi lửa chìm vào manti; chỉ một lát bazan mỏng đi cùng đá vôi.
+  - Phía lục địa (backstop) là đá biến dạng được. Trầm tích chảy vào liên tục. Đứt gãy phân nhánh kích hoạt theo trạng thái của khối đá vôi, không theo mốc travel. Có xói mòn phần nhô cao và trầm tích lấp trũng sau gờ ngoài.
+- **Phần dẫn hướng (ghi rõ trên màn hình và trong About):** núi lửa là khối cứng gắn với mảng; vị trí đứt gãy phân nhánh; tốc độ đá vôi đi lên; việc lật 175°. Đá xung quanh vẫn là vật lý. Để tự chạy thì đá vôi ở lại dưới sâu và không lật.
+- **Câu chuyện phát bản ghi** `app/data/ch3-story.json` (3,8 MB; 1,2 MB khi máy chủ nén gzip), nên nhảy cảnh tức thì và ai cũng thấy đúng cảnh mà phụ đề mô tả. Sửa vật lý xong phải tạo lại: `cd app && node tools/bake.mjs`.
+- **Thử nghiệm tính trực tiếp** trong Web Worker. Các kết cục: đá vôi lên gần mặt đất / mất vào manti (dính quá chặt) / ở lại dưới sâu (tắt đứt gãy) / núi lửa kẹt lại, 付加体 mới mọc phía biển (điều kiện B).
+- Test: `node tests/run.js` và `node tests/collision.mjs 1,2` (kết quả trong BUILD_NOTES.md).
+
+### Cần người dùng kiểm tra
+1. **Đối chiếu chương 3 với pamphlet trang PDF 10.** Gói bàn giao không có file PDF. Phụ đề viết từ DESIGN.md, brief và các bài của Wakita. Chú ý nhất: cách gọi 巨大分岐断層, và điều kiện B (chỉ có trong chế độ thử nghiệm).
+2. Chạy trên iPad thật: chưa đo tốc độ khung hình và tốc độ mô phỏng.
+3. Người bản ngữ đọc lại tiếng Nhật của chương 3.
+
+### Việc tiếp theo
+Giai đoạn 3 (DESIGN.md §4): chương 4, nối 2D sang 3D. Chương 3 kết thúc với đá vôi lộn ngược, nằm nông trong 付加体, ngay dưới gờ ngoài. Đặt mặt Cut của khối 3D khớp với khung hình cảnh 7 (x từ −22 đến 240 đơn vị, mực biển y = 29,5).

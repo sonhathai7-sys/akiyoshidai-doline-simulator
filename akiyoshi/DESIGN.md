@@ -65,8 +65,8 @@
 | GĐ | Nội dung | Ước tính (đơn vị = công làm cảnh doline) |
 |---|---|---|
 | 0 | Thử nghiệm: DEM (spike/dem), GSI (spike/gsi), thiết kế này | 1–2 |
-| 1 | Khung app, chương 1–2 | 1,5 |
-| 2 | Chương 3: DEM sandbox (theo kết luận GĐ 0) | 2–4 |
+| 1 | Khung app, chương 1–2. **Xong 2026-12-18** | 1,5 |
+| 2 | Chương 3: DEM sandbox (theo kết luận GĐ 0). **Xong 2026-12-21** | 2–4 |
 | 3 | Chương 4: nối 2D sang 3D | 1 |
 | 4 | Chương 5–6 | 2 |
 | 5 | Chương 7, địa hình thật, chế độ kiosk, hoàn thiện | 2 |

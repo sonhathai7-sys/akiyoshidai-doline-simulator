@@ -17,14 +17,17 @@
 //   waterFrac                             optional share of the section height for the water
 //   stats(app, info) -> html              readouts under the clock
 //   drawInset(app, info)                  optional
+//   exploreCaption(app, info) -> key|null optional; explore captions from the run itself
+//                                         instead of from the beats' ages
 
 import ch1 from './ch1.js';
 import ch2 from './ch2.js';
+import ch3 from './ch3.js';
 
 export const CHAPTERS = [
   ch1,
   ch2,
-  { id: 3, soon: true },
+  ch3,
   { id: 4, soon: true },
   { id: 5, soon: true },
   { id: 6, soon: true },
