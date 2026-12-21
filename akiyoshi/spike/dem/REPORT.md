@@ -6,7 +6,7 @@ Date: 2026-12-18. Files: `index.html` (prototype), `test.js` (harness), `results
 
 | Step | Emergent DEM result | Runs |
 |---|---|---|
-| (1) Limestone cap cut off from the basalt | **Yes, robust.** The limestone–basalt (LS–B) bonds break completely whenever their strength is ≤ 30 (sediment is 25, limestone 300). The cap is sheared backwards onto the seamount's trailing flank at the deformation front, before it reaches the backstop. | detached in 32/36 main-sweep runs; fails at LS–B ≥ 300 (0/6) |
+| (1) Limestone cap cut off from the basalt | **Yes, robust.** The limestone–basalt (LS–B) bonds break completely whenever their strength is ≤ 30 (sediment is 25, limestone 300). The cap is sheared backwards onto the seamount's trailing flank at the deformation front, before it reaches the backstop. | LS–B bonds fully broken in 33/36 main-sweep runs (all but LS–B 300). Cap separated (≥ 50 %) from the main basalt body in 29/36. The 7 misses are 3× LS–B 300, 3× rigid seamount (cap subducted), 1× sed 6. |
 | (2) Cap carried upward | **Sometimes, modest.** The cap rises by underplating: chert and trench fill are stacked beneath it. No discrete out-of-sequence thrust (OOST) forms on its own. Default settings: final mean uplift +0.23 H (mean of 3 seeds, sign varies by seed). Thick trench fill (sed 18): +1.8 H. With the guided splay: +2.7 H, ending about 1–2 H below the wedge surface. | detach + stays in wedge + net uplift: 18/36 main, 5/15 guided |
 | (3) Cap overturned | **No.** No run reached ≥ 50 % inverted top/bottom pairs. Best: 27 % of coherent pairs, maximum tilt about 90°, and only in a soft cap that fragments. | 0/51 |
 | Basalt subducts while the limestone stays | **No.** A bonded (deformable) seamount is beheaded at its base and 76–86 % of the basalt is accreted together with the cap. A rigid (kinematic) seamount subducts, but drags the cap down with it under the lifted backstop. | 0/51 |
@@ -90,7 +90,7 @@ H = original cap thickness (8 units). "Uplift" is measured against the cap's ini
 * **Deformable seamount**: always decapitated at its base and accreted; it then acts as a secondary buttress.
 * **Rough backstop roof** (μ_wall 0.8 vs 0.3) is needed to keep the cap out of the channel.
 * **Overturn** never emerged. The cap stays upright (tilt ≤ 49°) whenever it stays coherent. A soft cap (limestone strength 60) bends to about 90° but breaks up.
-  * In one exploratory run (rigid seamount, LS–B 1000, smooth wall, no piston), 55–67 % of the *still-coherent* pairs inverted, but those were only about 30 % of all pairs and the cap was subducted soon after.
+  * In one exploratory run (rigid seamount, LS–B 1000, smooth wall, no piston), 55–67 % of the *still-coherent* pairs inverted, but those were at most 30 % of all pairs (16 % of all pairs inverted) and the cap was subducted soon after.
 
 **Best preset ("Akiyoshi preset" button)**: sed 18, μ_dec 0.15, LS–B 30, speed 1, guided splay at travel 450.
 
@@ -112,7 +112,7 @@ Headless Chrome, CPU-only (SwiftShader), 2 cores. Treat these as pessimistic num
 
 * **Recommended size: 4,000–6,000 particles.** That gives 30 fps with 40–56 substeps per frame and a 1–2 minute scenario.
 * 8,700 particles still holds 30 fps, but the story then takes about 3 minutes here.
-* About 1,700 of the 4,600 particles are the off-screen part of the incoming sheet. Streaming sediment in at the piston would remove them, roughly −35 % cost.
+* 1,748 of the 4,601 particles (38 %) are off-screen: 1,399 in the incoming sheet beyond x = 430 plus 349 plate disks. Streaming sediment in at the piston would remove most of them, roughly −35 % cost.
 * In Node, during the sweeps (2 jobs on 2 cores): about 2,300 steps/s at 4,600 particles.
 * Not yet measured on a real iPad.
 
@@ -133,11 +133,11 @@ Headless Chrome, CPU-only (SwiftShader), 2 cores. Treat these as pessimistic num
 
 ## Known problems / caveats
 
-1. **The rigid backstop is the biggest artefact.** Anything that gets beneath the lid cannot rise again, and the seamount can only pass by lifting the whole lid. A real forearc is deformable; a bonded, deformable backstop would cost about +1,500 particles.
+1. **The rigid backstop is the biggest artefact.** Anything that gets beneath the lid cannot rise again, and the seamount can only pass by lifting the whole lid. A real forearc is deformable; a bonded, deformable backstop would cost an estimated +1,500 particles (not tested).
 2. **Without the piston the model stalls.**
    * The cohesive finite incoming sheet stops once the wedge resists more than its total basal drag (μ_dec 0.15 row); the plate then slides beneath it.
-   * This happened in about 6 exploratory runs and was fixed by the piston, which stands in for an infinite plate. The piston stops at travel 620, so runs end at about 700.
-3. **Initial loading of the pre-built wedge** breaks about 40 % of all bonds diffusely in the first 5 travel units. Sediment bonds fail at about 0.2–1 % strain. This is why the fault tint shows *recent* breaks only.
+   * This happened in 4–6 exploratory runs and was fixed by the piston, which stands in for an infinite plate. The piston stops at travel 620, so runs end at about 700.
+3. **Initial loading of the pre-built wedge** breaks 13 % of all bonds diffusely in the first 6 travel units (45 % with sediment bond strength 5). Sediment bonds fail at about 0.2–1 % strain. This is why the fault tint shows *recent* breaks only.
 4. **Resolution**:
    * The cap is 74 particles (about 4.5 rows), so the overturn metric is coarse.
    * Crisp imbricate thrusts need 2–4× more particles.
@@ -152,7 +152,7 @@ Headless Chrome, CPU-only (SwiftShader), 2 cores. Treat these as pessimistic num
 ## Recommendation for the full build: (b) guided physics (a hybrid)
 
 1. **Keep DEM, emergent, for the wedge and for step (1).**
-   * Accretion, active faults, cap shear-off (detached in 32/36 runs with LS–B ≤ 30) and underplating all come out of the physics.
+   * Accretion, active faults, cap shear-off (LS–B bonds fully broken in 33/33 runs with LS–B ≤ 30; cap separated in 29) and underplating all come out of the physics.
    * Boundary conditions to keep: thick trench fill (sed ≥ 18), the piston (or streaming inflow), a rough backstop roof (μ_wall ≥ 0.8), 4,000–6,000 particles in a worker.
 2. **Step (2), uplift: guided.**
    * Use a time- or position-triggered pre-weakened splay (OOST) zone: unbonded, μ 0.08, 1.6 r0 wide, dip 30°, rooted 4 units beneath the detached cap.

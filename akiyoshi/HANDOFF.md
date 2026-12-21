@@ -45,3 +45,15 @@ Kết luận: chọn **vật lý có dẫn hướng**.
 1. Người dùng thử prototype DEM trên iPad, báo lại fps và cảm nhận.
 2. Push thư mục dự án lên repo, bật Pages, thử `spike/gsi/index.html` trên iPad để kiểm tra CORS.
 3. Bắt đầu giai đoạn 1 (DESIGN.md §4): khung app và chương 1–2.
+
+## Giai đoạn 1 (2026-12-18): xong
+- `app/`: khung app phong cách Deep Time, gồm chương 1 (mảng sinh ra, núi lửa ngầm) và chương 2 (rạn san hô vượt đại dương).
+  - Có chế độ câu chuyện và chế độ thử nghiệm, 3 ngôn ngữ JA/VI/EN.
+  - Chạy: `python3 -m http.server` trong `app/`. Test: `node tests/run.js` (340/340 đạt).
+- Nội dung: `app/content/brief.md`, tóm tắt từ pamphlet trang PDF 8–10. Pamphlet không có số liệu nào về độ cao, độ dày, vĩ độ.
+- Mô hình đã hiệu chỉnh:
+  - Tuyến Akiyoshi: rạn sống 80 triệu năm, tạo khoảng 1.600 m đá vôi. Con số này là kết quả của mô hình, Geopark cần kiểm tra lại.
+  - Tuyến kiểu Hawaii: rạn chết đuối sau 30 triệu năm.
+- Cách gắn một chương mới vào khung: xem `app/BUILD_NOTES.md` (mục cuối) và `js/chapters/index.js`.
+- Bản xem thử: artifact "Mine-Akiyoshidai Deep Time: how Akiyoshidai was made".
+- Việc tiếp theo: giai đoạn 2, đưa DEM sandbox (spike/dem) vào làm chương 3 theo hợp đồng chương. Hướng đã chọn là vật lý có dẫn hướng (xem phần kết luận giai đoạn 0).
